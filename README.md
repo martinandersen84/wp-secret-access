@@ -4,8 +4,8 @@ A lightweight, secure utility plugin that introduces a "Secret Question" mechani
 
 | | |
 |---|---|
-| **Slug** | `ial_secret_access` |
-| **Version** | 1.3.1 |
+| **Slug** | `wp-secret-access` |
+| **Version** | 2.0.0 |
 | **Author** | [Martin Andersen](https://martinandersen.es) |
 | **Requires WP** | 5.8+ |
 | **Requires PHP** | 7.4+ |
@@ -24,15 +24,25 @@ A lightweight, secure utility plugin that introduces a "Secret Question" mechani
 
 ## Installation
 
-1.  Download `ial_secret_access-vX.Y.Z.zip` from the [Releases](https://github.com/martinandersen84/ial-secret-access/releases) page.
+1.  Download `wp-secret-access-vX.Y.Z.zip` from the [Releases](https://github.com/martinandersen84/wp-secret-access/releases) page.
 2.  In WordPress go to **Plugins > Add New > Upload Plugin** and upload the ZIP (it replaces an older copy of the plugin).
 3.  Activate the plugin via the **Plugins** menu in WordPress.
+
+### Coming from IDEAA Lab Secret Access (`ial_secret_access`, up to 1.3.1)
+
+Version 2.0.0 lives in a new folder (`wp-secret-access`), so WordPress treats it as a new plugin and the old one cannot update into it.
+
+1.  Upload and **activate** WP Secret Access 2.0.0. On activation it copies the settings (`ial_sa_*` → `wpsa_*`) and every user's stored answer (`ial_secret_answer_input` → `wpsa_answer`), and deactivates the old plugin, so both never run together.
+2.  Check **Settings > Secret Access**, then delete the old plugin (it has no uninstall routine, so deleting it removes only its files).
+3.  Enable automatic updates for the new plugin.
+
+Users keep their role throughout: the role lives in their account, not in the plugin. The old `ial_*` entries stay in the database as a backup and are never read again. Existing `wpsa_*` values are never overwritten, and the copy runs once (`wpsa_db_version`).
 
 ## Updates
 
 The plugin checks this repository's releases with [plugin-update-checker](https://github.com/YahnisElsts/plugin-update-checker) (bundled in `vendor/`). New versions show up in **Dashboard > Updates** and install by themselves when automatic updates are enabled for the plugin. The checker runs on every request, WordPress cron included, so nobody needs to open the dashboard.
 
-To publish a version: bump `Version` in the plugin header and the changelog, commit to `main`, then `git tag -a vX.Y.Z -m vX.Y.Z && git push origin vX.Y.Z`. The `Release Plugin ZIP` workflow builds `ial_secret_access-vX.Y.Z.zip` and attaches it to the GitHub Release.
+To publish a version: bump `Version` in the plugin header and the changelog, commit to `main`, then `git tag -a vX.Y.Z -m vX.Y.Z && git push origin vX.Y.Z`. The `Release Plugin ZIP` workflow builds `wp-secret-access-vX.Y.Z.zip` and attaches it to the GitHub Release.
 
 ## Configuration
 
@@ -52,7 +62,7 @@ To publish a version: bump `Version` in the plugin header and the changelog, com
 
 ## Technical Details
 
-* **Prefix:** `ial_sa_` used for settings and functions.
+* **Prefix:** `wpsa_` for settings (`wpsa_question`, `wpsa_answers`, `wpsa_role`, `wpsa_case_sensitive`), the user meta `wpsa_answer` and the attempt counters (`wpsa_fail_<user>` transients). The form field is `wp_secret_answer`; `ial_secret_answer` (up to 1.3.1) is still accepted.
 * **Security:**
     * Uses `sanitize_text_field` for all inputs.
     * Performs `current_user_can('edit_user')` checks for profile updates.
@@ -61,6 +71,12 @@ To publish a version: bump `Version` in the plugin header and the changelog, com
 * **Compatibility:** Hooks into standard WordPress actions (`user_register`, `personal_options_update`) and WooCommerce actions (`woocommerce_save_account_details`).
 
 ## Changelog
+
+### 2.0.0
+- New folder and slug `wp-secret-access` (main file `wp-secret-access.php`), repository `martinandersen84/wp-secret-access`, text domain `wp-secret-access`, settings page `options-general.php?page=wp-secret-access`.
+- Data names moved from `ial_*` to `wpsa_*`. On activation, and once on the first request if needed, the plugin copies the old settings and every user's stored answer; the old entries stay as a backup.
+- Activating it deactivates IDEAA Lab Secret Access (`ial_secret_access`); an admin notice asks to delete the old plugin while it is still active.
+- The form field is now `wp_secret_answer`; the old name is still accepted.
 
 ### 1.3.1
 - Renamed to WP Secret Access. The folder and slug stay `ial_secret_access`, so WordPress updates the installed plugin and keeps its settings.

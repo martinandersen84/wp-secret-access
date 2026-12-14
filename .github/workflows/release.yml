@@ -20,12 +20,12 @@ jobs:
 
       - name: Create plugin ZIP
         run: |
-          mkdir ial_secret_access
-          rsync -a --exclude='.git' --exclude='.github' ./ ial_secret_access/
-          zip -r ial_secret_access-${{ steps.version.outputs.VERSION }}.zip ial_secret_access/
+          mkdir wp-secret-access
+          rsync -a --exclude='.git' --exclude='.github' ./ wp-secret-access/
+          zip -r wp-secret-access-${{ steps.version.outputs.VERSION }}.zip wp-secret-access/
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: ial_secret_access-${{ steps.version.outputs.VERSION }}.zip
+          files: wp-secret-access-${{ steps.version.outputs.VERSION }}.zip
           generate_release_notes: true

@@ -1,14 +1,13 @@
 <?php
 /**
  * Plugin Name:       WP Secret Access
- * Plugin URI:        https://github.com/martinandersen84/ial-secret-access
+ * Plugin URI:        https://github.com/martinandersen84/wp-secret-access
  * Description:       Adds a secret question to registration and profile forms. Correct answers assign a specific User Role.
- * Version:           1.3.1
+ * Version:           2.0.0
  * Author:            Martin Andersen
  * Author URI:        https://martinandersen.es
  * License:           GPL v2 or later
- * Text Domain:       ial-sa
- * Domain Path:       /languages
+ * Text Domain:       wp-secret-access
  * Requires at least: 5.8
  * Requires PHP:      7.4
  */
@@ -23,21 +22,37 @@ require_once __DIR__ . '/vendor/plugin-update-checker/plugin-update-checker.php'
 use YahnisElsts\PluginUpdateChecker\v5\PucFactory;
 
 PucFactory::buildUpdateChecker(
-    'https://github.com/martinandersen84/ial-secret-access/',
+    'https://github.com/martinandersen84/wp-secret-access/',
     __FILE__,
-    'ial_secret_access'
+    'wp-secret-access'
 );
 
 /**
  * Main Class for Secret Access logic.
  * Handles settings, frontend rendering, and role verification.
  */
-class IdeaaLab_Secret_Access {
+class WPSA_Secret_Access {
+
+    /** Name of the answer field in the registration and profile forms. */
+    const FIELD = 'wp_secret_answer';
+
+    /** Field name used up to 1.3.1, still accepted from cached forms. */
+    const LEGACY_FIELD = 'ial_secret_answer';
+
+    /** User meta with the answer each user typed. */
+    const META = 'wpsa_answer';
+
+    /** Settings page slug and settings group. */
+    const PAGE  = 'wp-secret-access';
+    const GROUP = 'wpsa_group';
+
+    /** The plugin this one replaces (up to 1.3.1 it lived in this folder). */
+    const LEGACY_PLUGIN = 'ial_secret_access/ial-secret-access.php';
 
     /**
      * Singleton instance.
      *
-     * @var IdeaaLab_Secret_Access|null
+     * @var WPSA_Secret_Access|null
      */
     private static $instance = null;
 
@@ -73,7 +88,7 @@ class IdeaaLab_Secret_Access {
     /**
      * Get the singleton instance.
      *
-     * @return IdeaaLab_Secret_Access
+     * @return WPSA_Secret_Access
      */
     public static function get_instance() {
         if ( null === self::$instance ) {
@@ -86,10 +101,14 @@ class IdeaaLab_Secret_Access {
      * Constructor. Registers all necessary hooks.
      */
     private function __construct() {
+        // 0. Data from IDEAA Lab Secret Access (ial_* names) and the old plugin.
+        add_action( 'plugins_loaded', array( __CLASS__, 'maybe_migrate' ), 5 );
+        add_action( 'admin_notices', array( $this, 'legacy_plugin_notice' ) );
+
         // 1. Admin Settings & UI
         add_action( 'admin_menu', array( $this, 'add_settings_page' ) );
         add_action( 'admin_init', array( $this, 'register_settings' ) );
-        
+
         // Add "Settings" link to the plugins page
         $plugin_basename = plugin_basename( __FILE__ );
         add_filter( "plugin_action_links_{$plugin_basename}", array( $this, 'add_plugin_action_links' ) );
@@ -115,6 +134,85 @@ class IdeaaLab_Secret_Access {
 
     /**
      * --------------------------------------------------------------------------
+     * 0. MIGRATION FROM IDEAA LAB SECRET ACCESS
+     * --------------------------------------------------------------------------
+     */
+
+    /**
+     * Activation: copy the old data and switch off the plugin this one
+     * replaces, so both never run at the same time.
+     */
+    public static function activate() {
+        self::maybe_migrate();
+
+        if ( ! function_exists( 'is_plugin_active' ) ) {
+            require_once ABSPATH . 'wp-admin/includes/plugin.php';
+        }
+        if ( is_plugin_active( self::LEGACY_PLUGIN ) ) {
+            deactivate_plugins( self::LEGACY_PLUGIN, true );
+        }
+    }
+
+    /**
+     * Copies the settings and the users' answers from the ial_* names used up
+     * to 1.3.1 to the wpsa_* names, once. The old entries stay in the database
+     * as a backup. Existing wpsa_* values are never overwritten.
+     */
+    public static function maybe_migrate() {
+        if ( get_option( 'wpsa_db_version' ) ) {
+            return;
+        }
+
+        // One request at a time; a lock older than five minutes is stale.
+        $lock = (int) get_option( 'wpsa_migration_lock', 0 );
+        if ( $lock && $lock > time() - 5 * MINUTE_IN_SECONDS ) {
+            return;
+        }
+        update_option( 'wpsa_migration_lock', time(), false );
+
+        foreach ( array( 'question', 'answers', 'role', 'case_sensitive' ) as $key ) {
+            $old = get_option( 'ial_sa_' . $key, null );
+            if ( null !== $old && null === get_option( 'wpsa_' . $key, null ) ) {
+                add_option( 'wpsa_' . $key, $old );
+            }
+        }
+
+        global $wpdb;
+        $rows = $wpdb->get_results(
+            $wpdb->prepare(
+                "SELECT user_id, meta_value FROM {$wpdb->usermeta} WHERE meta_key = %s",
+                'ial_secret_answer_input'
+            )
+        );
+        foreach ( (array) $rows as $row ) {
+            $user_id = (int) $row->user_id;
+            if ( $user_id && ! metadata_exists( 'user', $user_id, self::META ) ) {
+                // add_user_meta() unslashes its value: slash it to keep it as stored.
+                add_user_meta( $user_id, self::META, wp_slash( $row->meta_value ), true );
+            }
+        }
+
+        update_option( 'wpsa_db_version', '2', true );
+        delete_option( 'wpsa_migration_lock' );
+    }
+
+    /**
+     * Warns while the old plugin is still active next to this one.
+     */
+    public function legacy_plugin_notice() {
+        if ( ! current_user_can( 'activate_plugins' ) ) {
+            return;
+        }
+        if ( ! function_exists( 'is_plugin_active' ) ) {
+            require_once ABSPATH . 'wp-admin/includes/plugin.php';
+        }
+        if ( is_plugin_active( self::LEGACY_PLUGIN ) ) {
+            echo '<div class="notice notice-warning"><p>WP Secret Access replaces <strong>IDEAA Lab Secret Access</strong> (<code>ial_secret_access</code>). Deactivate and delete the old plugin: its settings are already copied.</p></div>';
+        }
+    }
+
+    /**
+     * --------------------------------------------------------------------------
      * 1. ADMIN SETTINGS & UI
      * --------------------------------------------------------------------------
      */
@@ -127,7 +225,7 @@ class IdeaaLab_Secret_Access {
             'Secret Access Settings',
             'Secret Access',
             'manage_options',
-            'ial-secret-access',
+            self::PAGE,
             array( $this, 'render_settings_page' )
         );
     }
@@ -141,8 +239,8 @@ class IdeaaLab_Secret_Access {
     public function add_plugin_action_links( $links ) {
         $settings_link = sprintf(
             '<a href="%s">%s</a>',
-            esc_url( admin_url( 'options-general.php?page=ial-secret-access' ) ),
-            esc_html__( 'Settings', 'ial-sa' )
+            esc_url( admin_url( 'options-general.php?page=' . self::PAGE ) ),
+            esc_html__( 'Settings', 'wp-secret-access' )
         );
         array_unshift( $links, $settings_link );
         return $links;
@@ -152,37 +250,37 @@ class IdeaaLab_Secret_Access {
      * Registers settings fields and sections.
      */
     public function register_settings() {
-        register_setting( 'ial_sa_group', 'ial_sa_question', array( 'sanitize_callback' => 'sanitize_text_field' ) );
-        register_setting( 'ial_sa_group', 'ial_sa_answers', array( 'sanitize_callback' => 'sanitize_text_field' ) );
-        register_setting( 'ial_sa_group', 'ial_sa_role', array( 'sanitize_callback' => array( $this, 'sanitize_role' ) ) );
-        register_setting( 'ial_sa_group', 'ial_sa_case_sensitive', array( 'sanitize_callback' => 'absint' ) );
+        register_setting( self::GROUP, 'wpsa_question', array( 'sanitize_callback' => 'sanitize_text_field' ) );
+        register_setting( self::GROUP, 'wpsa_answers', array( 'sanitize_callback' => 'sanitize_text_field' ) );
+        register_setting( self::GROUP, 'wpsa_role', array( 'sanitize_callback' => array( $this, 'sanitize_role' ) ) );
+        register_setting( self::GROUP, 'wpsa_case_sensitive', array( 'sanitize_callback' => 'absint' ) );
 
-        add_settings_section( 'ial_sa_main', 'Configuration', null, 'ial-secret-access' );
+        add_settings_section( 'wpsa_main', 'Configuration', null, self::PAGE );
 
-        add_settings_field( 'ial_sa_question', 'Secret Question', array( $this, 'field_question_cb' ), 'ial-secret-access', 'ial_sa_main' );
-        add_settings_field( 'ial_sa_answers', 'Correct Answers', array( $this, 'field_answers_cb' ), 'ial-secret-access', 'ial_sa_main' );
-        add_settings_field( 'ial_sa_case_sensitive', 'Case Sensitivity', array( $this, 'field_case_cb' ), 'ial-secret-access', 'ial_sa_main' );
-        add_settings_field( 'ial_sa_role', 'Target Role', array( $this, 'field_role_cb' ), 'ial-secret-access', 'ial_sa_main' );
+        add_settings_field( 'wpsa_question', 'Secret Question', array( $this, 'field_question_cb' ), self::PAGE, 'wpsa_main' );
+        add_settings_field( 'wpsa_answers', 'Correct Answers', array( $this, 'field_answers_cb' ), self::PAGE, 'wpsa_main' );
+        add_settings_field( 'wpsa_case_sensitive', 'Case Sensitivity', array( $this, 'field_case_cb' ), self::PAGE, 'wpsa_main' );
+        add_settings_field( 'wpsa_role', 'Target Role', array( $this, 'field_role_cb' ), self::PAGE, 'wpsa_main' );
     }
 
     // -- Callbacks for fields --
 
     public function field_question_cb() {
-        $val = get_option( 'ial_sa_question' );
-        echo '<input type="text" name="ial_sa_question" value="' . esc_attr( $val ) . '" class="regular-text" style="width: 100%; max-width: 400px;">';
+        $val = get_option( 'wpsa_question' );
+        echo '<input type="text" name="wpsa_question" value="' . esc_attr( $val ) . '" class="regular-text" style="width: 100%; max-width: 400px;">';
     }
 
     public function field_answers_cb() {
-        $val = get_option( 'ial_sa_answers' );
-        echo '<input type="text" name="ial_sa_answers" value="' . esc_attr( $val ) . '" class="regular-text" style="width: 100%; max-width: 400px;">';
+        $val = get_option( 'wpsa_answers' );
+        echo '<input type="text" name="wpsa_answers" value="' . esc_attr( $val ) . '" class="regular-text" style="width: 100%; max-width: 400px;">';
         echo '<p class="description">Separate multiple correct answers with commas (e.g., "Paris, Rome, London").</p>';
     }
 
     public function field_case_cb() {
-        $val = get_option( 'ial_sa_case_sensitive' );
+        $val = get_option( 'wpsa_case_sensitive' );
         ?>
         <label>
-            <input type="checkbox" name="ial_sa_case_sensitive" value="1" <?php checked( 1, $val, true ); ?> />
+            <input type="checkbox" name="wpsa_case_sensitive" value="1" <?php checked( 1, $val, true ); ?> />
             Enable strict case sensitivity (e.g., "Code" will not match "code").
         </label>
         <?php
@@ -190,22 +288,22 @@ class IdeaaLab_Secret_Access {
 
     public function field_role_cb() {
         global $wp_roles;
-        $saved_role = get_option( 'ial_sa_role' );
-        
-        echo '<select name="ial_sa_role">';
+        $saved_role = get_option( 'wpsa_role' );
+
+        echo '<select name="wpsa_role">';
         echo '<option value="">-- Select Role to Assign --</option>';
-        
+
         foreach ( $wp_roles->roles as $role_slug => $role_details ) {
             // Security: only roles without back-office capabilities.
             if ( ! self::is_role_allowed( $role_slug ) ) {
                 continue;
             }
 
-            printf( 
-                '<option value="%s" %s>%s</option>', 
-                esc_attr( $role_slug ), 
-                selected( $saved_role, $role_slug, false ), 
-                esc_html( $role_details['name'] ) 
+            printf(
+                '<option value="%s" %s>%s</option>',
+                esc_attr( $role_slug ),
+                selected( $saved_role, $role_slug, false ),
+                esc_html( $role_details['name'] )
             );
         }
         echo '</select>';
@@ -231,7 +329,7 @@ class IdeaaLab_Secret_Access {
         if ( '' === $value || self::is_role_allowed( $value ) ) {
             return $value;
         }
-        add_settings_error( 'ial_sa_role', 'ial_sa_role_blocked', 'That role has back-office capabilities and cannot be granted with the secret question.' );
+        add_settings_error( 'wpsa_role', 'wpsa_role_blocked', 'That role has back-office capabilities and cannot be granted with the secret question.' );
         return '';
     }
 
@@ -269,13 +367,28 @@ class IdeaaLab_Secret_Access {
             <h1>Secret Access Settings</h1>
             <form action="options.php" method="POST">
                 <?php
-                settings_fields( 'ial_sa_group' );
-                do_settings_sections( 'ial-secret-access' );
+                settings_fields( self::GROUP );
+                do_settings_sections( self::PAGE );
                 submit_button();
                 ?>
             </form>
         </div>
         <?php
+    }
+
+    /**
+     * The answer sent with the form, or null when the form had no answer
+     * field. Accepts the field name used up to 1.3.1 too.
+     *
+     * @return string|null
+     */
+    private static function posted_answer() {
+        foreach ( array( self::FIELD, self::LEGACY_FIELD ) as $name ) {
+            if ( isset( $_POST[ $name ] ) ) {
+                return sanitize_text_field( wp_unslash( $_POST[ $name ] ) );
+            }
+        }
+        return null;
     }
 
     /**
@@ -288,12 +401,13 @@ class IdeaaLab_Secret_Access {
      * Outputs the secret question field on registration forms.
      */
     public function render_field_on_registration() {
-        $question = get_option( 'ial_sa_question' );
+        $question = get_option( 'wpsa_question' );
         if ( ! $question ) return;
+        $posted = self::posted_answer();
         ?>
-        <p class="form-row ial-secret-access-row">
-            <label for="ial_secret_answer"><?php echo esc_html( $question ); ?> <span class="optional">(Opcional)</span></label>
-            <input type="text" name="ial_secret_answer" id="ial_secret_answer" class="input-text regular-text" value="<?php echo ( ! empty( $_POST['ial_secret_answer'] ) ) ? esc_attr( wp_unslash( $_POST['ial_secret_answer'] ) ) : ''; ?>" />
+        <p class="form-row wp-secret-access-row">
+            <label for="<?php echo esc_attr( self::FIELD ); ?>"><?php echo esc_html( $question ); ?> <span class="optional">(Opcional)</span></label>
+            <input type="text" name="<?php echo esc_attr( self::FIELD ); ?>" id="<?php echo esc_attr( self::FIELD ); ?>" class="input-text regular-text" value="<?php echo esc_attr( (string) $posted ); ?>" />
         </p>
         <?php
     }
@@ -317,20 +431,18 @@ class IdeaaLab_Secret_Access {
         }
         $this->registered[ $user_id ] = true;
 
-        if ( isset( $_POST['ial_secret_answer'] ) ) {
-            $input_answer = sanitize_text_field( wp_unslash( $_POST['ial_secret_answer'] ) );
+        $input_answer = self::posted_answer();
 
-            // Nothing typed at registration: leave the account as it is.
-            if ( '' === trim( $input_answer ) ) {
-                return;
-            }
-
-            // Keep what was typed, so the account form shows it and saving
-            // that form later does not read an empty field and drop the role.
-            update_user_meta( $user_id, 'ial_secret_answer_input', $input_answer );
-
-            $this->verify_and_manage_role( $user_id, $input_answer );
+        // No field, or nothing typed at registration: leave the account as it is.
+        if ( null === $input_answer || '' === trim( $input_answer ) ) {
+            return;
         }
+
+        // Keep what was typed, so the account form shows it and saving
+        // that form later does not read an empty field and drop the role.
+        update_user_meta( $user_id, self::META, $input_answer );
+
+        $this->verify_and_manage_role( $user_id, $input_answer );
     }
 
     /**
@@ -345,19 +457,19 @@ class IdeaaLab_Secret_Access {
      * @param WP_User $user The user object.
      */
     public function render_profile_field_backend( $user ) {
-        $question = get_option( 'ial_sa_question' );
+        $question = get_option( 'wpsa_question' );
         if ( ! $question ) return;
 
         // Retrieve the saved input so the user can see what they typed previously.
-        $current_answer = get_user_meta( $user->ID, 'ial_secret_answer_input', true );
+        $current_answer = get_user_meta( $user->ID, self::META, true );
         ?>
-        <h3><?php esc_html_e( 'Área Secreta', 'ial-sa' ); ?></h3>
+        <h3><?php esc_html_e( 'Área Secreta', 'wp-secret-access' ); ?></h3>
         <table class="form-table">
             <tr>
-                <th><label for="ial_secret_answer"><?php echo esc_html( $question ); ?></label></th>
+                <th><label for="<?php echo esc_attr( self::FIELD ); ?>"><?php echo esc_html( $question ); ?></label></th>
                 <td>
-                    <input type="text" name="ial_secret_answer" id="ial_secret_answer" value="<?php echo esc_attr( $current_answer ); ?>" class="regular-text" />
-                    <p class="description"><?php esc_html_e( 'Introduce la respuesta correcta para obtener acceso. Si la eliminas, perderás el acceso.', 'ial-sa' ); ?></p>
+                    <input type="text" name="<?php echo esc_attr( self::FIELD ); ?>" id="<?php echo esc_attr( self::FIELD ); ?>" value="<?php echo esc_attr( $current_answer ); ?>" class="regular-text" />
+                    <p class="description"><?php esc_html_e( 'Introduce la respuesta correcta para obtener acceso. Si la eliminas, perderás el acceso.', 'wp-secret-access' ); ?></p>
                 </td>
             </tr>
         </table>
@@ -368,19 +480,19 @@ class IdeaaLab_Secret_Access {
      * Renders the secret question field in the WooCommerce My Account (Edit Account) tab.
      */
     public function render_profile_field_frontend() {
-        $question = get_option( 'ial_sa_question' );
+        $question = get_option( 'wpsa_question' );
         if ( ! $question ) return;
 
         $user_id = get_current_user_id();
-        $current_answer = get_user_meta( $user_id, 'ial_secret_answer_input', true );
+        $current_answer = get_user_meta( $user_id, self::META, true );
         ?>
-        <fieldset class="ial-secret-access-fieldset">
-            <legend><?php esc_html_e( 'Área Secreta', 'ial-sa' ); ?></legend>
+        <fieldset class="wp-secret-access-fieldset">
+            <legend><?php esc_html_e( 'Área Secreta', 'wp-secret-access' ); ?></legend>
             <p class="form-row form-row-wide">
-                <label for="ial_secret_answer"><?php echo esc_html( $question ); ?></label>
-                <input type="text" class="woocommerce-Input woocommerce-Input--text input-text" name="ial_secret_answer" id="ial_secret_answer" value="<?php echo esc_attr( $current_answer ); ?>" />
+                <label for="<?php echo esc_attr( self::FIELD ); ?>"><?php echo esc_html( $question ); ?></label>
+                <input type="text" class="woocommerce-Input woocommerce-Input--text input-text" name="<?php echo esc_attr( self::FIELD ); ?>" id="<?php echo esc_attr( self::FIELD ); ?>" value="<?php echo esc_attr( $current_answer ); ?>" />
                 <span class="description" style="font-size: 0.9em; display:block; margin-top:5px; color:#666;">
-                    <?php esc_html_e( 'Responde correctamente para desbloquear el contenido.', 'ial-sa' ); ?>
+                    <?php esc_html_e( 'Responde correctamente para desbloquear el contenido.', 'wp-secret-access' ); ?>
                 </span>
             </p>
         </fieldset>
@@ -402,24 +514,26 @@ class IdeaaLab_Secret_Access {
             return;
         }
 
-        if ( isset( $_POST['ial_secret_answer'] ) ) {
-            $input_answer  = sanitize_text_field( wp_unslash( $_POST['ial_secret_answer'] ) );
-            $stored_answer = (string) get_user_meta( $user_id, 'ial_secret_answer_input', true );
-
-            // An empty field with nothing stored means the user never typed an
-            // answer here: the role came from registration before 1.2.1 or was
-            // given by an admin. Saving the profile must not take it away.
-            // Clearing an answer that was stored still removes access.
-            if ( '' === trim( $input_answer ) && '' === trim( $stored_answer ) ) {
-                return;
-            }
-
-            // 1. Save the input so the user can verify/edit later.
-            update_user_meta( $user_id, 'ial_secret_answer_input', $input_answer );
-
-            // 2. Run verification logic to Add/Remove Role.
-            $this->verify_and_manage_role( $user_id, $input_answer );
+        $input_answer = self::posted_answer();
+        if ( null === $input_answer ) {
+            return;
         }
+
+        $stored_answer = (string) get_user_meta( $user_id, self::META, true );
+
+        // An empty field with nothing stored means the user never typed an
+        // answer here: the role came from registration before 1.2.1 or was
+        // given by an admin. Saving the profile must not take it away.
+        // Clearing an answer that was stored still removes access.
+        if ( '' === trim( $input_answer ) && '' === trim( $stored_answer ) ) {
+            return;
+        }
+
+        // 1. Save the input so the user can verify/edit later.
+        update_user_meta( $user_id, self::META, $input_answer );
+
+        // 2. Run verification logic to Add/Remove Role.
+        $this->verify_and_manage_role( $user_id, $input_answer );
     }
 
     /**
@@ -435,9 +549,9 @@ class IdeaaLab_Secret_Access {
      * @param string $user_answer The answer provided by the user.
      */
     private function verify_and_manage_role( $user_id, $user_answer ) {
-        $answers_str       = get_option( 'ial_sa_answers' ); // String: "A, B, C"
-        $target_role       = get_option( 'ial_sa_role' );
-        $is_case_sensitive = (bool) get_option( 'ial_sa_case_sensitive' );
+        $answers_str       = get_option( 'wpsa_answers' ); // String: "A, B, C"
+        $target_role       = get_option( 'wpsa_role' );
+        $is_case_sensitive = (bool) get_option( 'wpsa_case_sensitive' );
 
         // If no configuration, exit early.
         if ( empty( $answers_str ) || empty( $target_role ) ) {
@@ -466,7 +580,7 @@ class IdeaaLab_Secret_Access {
 
         // Throttle guessing: after 10 wrong answers in an hour, a correct one
         // no longer grants the role until the hour has passed.
-        $fail_key = 'ial_sa_fail_' . (int) $user_id;
+        $fail_key = 'wpsa_fail_' . (int) $user_id;
         $failures = (int) get_transient( $fail_key );
         $locked   = $failures >= 10;
 
@@ -512,5 +626,7 @@ class IdeaaLab_Secret_Access {
     }
 }
 
+register_activation_hook( __FILE__, array( 'WPSA_Secret_Access', 'activate' ) );
+
 // Instantiate the class.
-IdeaaLab_Secret_Access::get_instance();
+WPSA_Secret_Access::get_instance();
